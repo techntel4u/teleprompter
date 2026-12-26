@@ -1,5 +1,5 @@
 // Page files: newest from the network, saved copy when offline. Voice files: saved once, then reused.
-const C='teleprompter-1',V='teleprompter-voice-1';
+const C='teleprompter-2',V='teleprompter-voice-1';
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(['./','index.html','follow.js','manifest.webmanifest','icon-192.png'])));});
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('teleprompter')&&k!==C&&k!==V)await caches.delete(k);await self.clients.claim();})()));
 self.addEventListener('fetch',e=>{

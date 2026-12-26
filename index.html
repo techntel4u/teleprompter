@@ -116,7 +116,7 @@ Second, have a five-minute chat. Ask them to explain one paragraph and why they 
 If you're still worried, follow your college's malpractice policy.
 
 What do you do when a detector flags someone? Tell me in the comments.`;
-let stream,ctx,node,model,modelP,rec,fol,doc,spans=[],media,chunks=[],t0=0,face='user',startAt=-1,takes=[],cur=0,busy=false,raf=0,lock,steadyT=0,voiceOK=false,stageOn=false;
+let gone=0,stream,ctx,node,model,modelP,rec,fol,doc,spans=[],media,chunks=[],t0=0,face='user',startAt=-1,takes=[],cur=0,busy=false,raf=0,lock,steadyT=0,voiceOK=false,stageOn=false;
 
 if('serviceWorker'in navigator&&!self.claude)navigator.serviceWorker.register('sw.js').catch(()=>{});
 // ---- script
@@ -198,7 +198,9 @@ const hook=()=>{ // one microphone feed: this listens, MediaRecorder records
 // ---- camera
 const openCam=async()=>{
   stream?.getTracks().forEach(t=>t.stop());
+  const g=gone;
   stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:face,width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}},audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  if(g!==gone||document.hidden){stream.getTracks().forEach(t=>t.stop());stream=null;throw{name:'Left'};}
   $('cam').srcObject=stream;$('cam').classList.toggle('flip',face==='user');$('cam').play().catch(()=>{});
   stream.getVideoTracks()[0].onended=()=>stop();hook();
 };
@@ -209,14 +211,28 @@ $('go').onclick=async()=>{
     if(!navigator.mediaDevices?.getUserMedia)throw{name:'NotAllowedError'};
     await openCam();
   }catch(e){
-    tell(e.name==='NotFoundError'?'No camera or microphone was found on this device.':e.name==='NotReadableError'?'Another app is using the camera. Close it and try again.':'The camera is blocked here. Allow the camera and microphone for this page in your browser settings, then press Open camera again.');
+    tell(e.name==='Left'?'':e.name==='NotFoundError'?'No camera or microphone was found on this device.':e.name==='NotReadableError'?'Another app is using the camera. Close it and try again.':'The camera is blocked here. Allow the camera and microphone for this page in your browser settings, then press Open camera again.');
     busy=false;$('go').textContent='Open camera';return;}
-  busy=false;$('go').textContent='Open camera';
+  busy=false;$('go').textContent='Open camera';if(document.hidden){shut();return;}
   show('stage');draw();startAt=-1;cancelAnimationFrame(raf);glide();wake();
-  if(model)listen();else loadModel().then(m=>{model=m;listen();}).catch(()=>{$('mode').value='steady';apply();$('say').textContent='Voice following could not start, so the script will scroll at a steady speed';});
+  if(model)listen();else loadModel().then(m=>{model=m;if(stream)listen();}).catch(()=>{$('mode').value='steady';apply();$('say').textContent='Voice following could not start, so the script will scroll at a steady speed';});
 };
 const show=id=>{for(const s of['setup','stage','review'])$(s).hidden=s!==id;stageOn=id==='stage';};
-const shut=()=>{stream?.getTracks().forEach(t=>t.stop());stream=null;cancelAnimationFrame(raf);lock?.release?.();};
+// Let go of the camera and microphone completely
+const shut=()=>{
+  stream?.getTracks().forEach(t=>t.stop());stream=null;$('cam').srcObject=null;
+  if(node){node.p.onaudioprocess=null;node.src.disconnect();node.p.disconnect();node=null;}
+  try{rec?.remove();}catch{}rec=null;voiceOK=false;
+  ctx?.close().catch(()=>{});ctx=null;
+  cancelAnimationFrame(raf);lock?.release?.();lock=null;$('say').textContent='Starting';$('meter').firstChild.style.width=0;
+};
+// Turn them back on, only while the camera screen is showing
+const resume=async()=>{
+  if(stream||busy)return;busy=true;$('say').textContent='Starting';
+  try{await openCam();}catch{busy=false;shut();show('setup');tell('The camera did not restart. Press Open camera.');return;}
+  busy=false;if(document.hidden||!stageOn){shut();return;}
+  cancelAnimationFrame(raf);glide();wake();if(model)listen();
+};
 $('back').onclick=()=>{if(media?.state==='recording')return;shut();show('setup');};
 $('top').onclick=()=>{startAt=-1;fol.to(-1);steadyT=0;mark();status();};
 $('swap').onclick=async()=>{if(media?.state==='recording')return;face=face==='user'?'environment':'user';try{await openCam();}catch{face='user';await openCam();}$('opts').hidden=true;};
@@ -233,12 +249,14 @@ const start=async()=>{
   try{media=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:1e7,audioBitsPerSecond:128000});}
   catch{$('say').textContent='This browser cannot record video. Try Chrome or Safari.';return;}
   media.ondataavailable=e=>e.data.size&&chunks.push(e.data);
-  media.onstop=()=>{const secs=Math.round((performance.now()-t0)/1000),b=new Blob(chunks,{type:(media.mimeType||type).split(';')[0]});lockUI(false);takes.push({b,url:URL.createObjectURL(b),secs});$('takes').hidden=false;review(takes.length-1);};
+  media.onstop=()=>{const secs=Math.round((performance.now()-t0)/1000),b=new Blob(chunks,{type:(media.mimeType||type).split(';')[0]});lockUI(false);shut();takes.push({b,url:URL.createObjectURL(b),secs});$('takes').hidden=false;review(takes.length-1);};
   media.start(1000);t0=performance.now();lockUI(true);status();
 };
 const stop=()=>{if(media?.state==='recording')media.stop();};
 $('rec').onclick=()=>media?.state==='recording'?stop():start();
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else if(stageOn){wake();ctx?.resume();}});
+const leave=()=>{gone++;stop();shut();};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)leave();else if(stageOn&&media?.state!=='recording')resume();});
+addEventListener('pagehide',leave);
 addEventListener('beforeunload',e=>{if(takes.some(t=>!t.saved))e.preventDefault();});
 
 // ---- takes
@@ -246,7 +264,7 @@ const review=i=>{cur=i;show('review');$('play').src=takes[i].url;$('list').textC
   takes.forEach((t,k)=>{const b=document.createElement('button');b.textContent=`Take ${k+1}, ${t.secs}s`;b.setAttribute('aria-pressed',k===i);b.onclick=()=>review(k);$('list').append(b);});
   $('info').textContent=takes[i].saved?'Saved.':'Takes are lost when you close this page, so save the ones you want.';};
 $('takes').onclick=()=>review(takes.length-1);
-$('again').onclick=()=>{$('play').pause();show('stage');startAt=-1;fol.to(-1);mark();ctx?.resume();status();};
+$('again').onclick=()=>{$('play').pause();show('stage');startAt=-1;fol.to(-1);mark();resume();};
 let dl=null;if(self.claude?.use)claude.use('downloads').then(d=>dl=d).catch(()=>{});
 $('save').onclick=async()=>{
   const t=takes[cur],name=`script-take-${cur+1}.${t.b.type.includes('mp4')?'mp4':'webm'}`,f=new File([t.b],name,{type:t.b.type});
